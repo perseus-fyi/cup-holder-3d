@@ -1,6 +1,7 @@
 import type { ManifoldToplevel, Manifold, CrossSection } from 'manifold-3d';
 import type {
   BuildResult,
+  CircleTextSettings,
   Contour,
   CoasterParams,
   LogoSettings,
@@ -36,25 +37,38 @@ class Trash {
 }
 
 const EPS = 0.05;
+/** Ширина элемента (мм), ниже которой печать линии перестаёт быть надёжной. */
+const THIN_LINE = 0.8;
+/** Угол (°), с которого ребро считается острым при расчёте нормалей для рендера. */
+const SHARP_EDGE = 30;
 
 function meshToPart(m: Manifold, name: string, color: string): ModelPart {
-  const mesh = m.getMesh();
+  // Нормали считает manifold: рёбра острее SHARP_EDGE остаются резкими, круглые
+  // поверхности — гладкими (three усреднил бы всё и замылил фаски и гравировку).
+  const mesh = m.calculateNormals(0, SHARP_EDGE).getMesh();
   const numProp = mesh.numProp;
   const vp = mesh.vertProperties;
+  const n = mesh.numVert;
   let positions: Float32Array;
+  let normals: Float32Array | undefined;
   if (numProp === 3) {
     positions = new Float32Array(vp);
   } else {
-    const n = mesh.numVert;
     positions = new Float32Array(n * 3);
+    normals = numProp >= 6 ? new Float32Array(n * 3) : undefined;
     for (let i = 0; i < n; i++) {
       positions[i * 3] = vp[i * numProp];
       positions[i * 3 + 1] = vp[i * numProp + 1];
       positions[i * 3 + 2] = vp[i * numProp + 2];
+      if (normals) {
+        normals[i * 3] = vp[i * numProp + 3];
+        normals[i * 3 + 1] = vp[i * numProp + 4];
+        normals[i * 3 + 2] = vp[i * numProp + 5];
+      }
     }
   }
   const indices = new Uint32Array(mesh.triVerts);
-  return { name, color, positions, indices };
+  return { name, color, positions, indices, normals };
 }
 
 /** Профиль диска (revolve вокруг Y): x = радиус, y = высота. С верхней фаской. */
@@ -77,19 +91,27 @@ function diskProfile(R: number, t: number, chamfer: number): Vec2[] {
   ];
 }
 
+/** Масштаб логотипа: contain — по большей стороне; stretch — заполнить квадрат fitDiameter. */
+function logoScale(logo: LogoSettings): Vec2 {
+  const w = logo.srcWidth || 1;
+  const h = logo.srcHeight || 1;
+  if (logo.stretch) return [logo.fitDiameter / w, logo.fitDiameter / h];
+  const s = logo.fitDiameter / Math.max(w, h);
+  return [s, s];
+}
+
 /** Функция преобразования точки логотипа из координат SVG (y вниз) в XY мм (y вверх). */
 function logoPointTransform(logo: LogoSettings): (p: Vec2) => Vec2 {
   const w = logo.srcWidth || 1;
   const h = logo.srcHeight || 1;
-  // contain — равномерно вписать по большей стороне; stretch — заполнить квадрат fitDiameter.
-  const scaleX = logo.stretch ? logo.fitDiameter / w : logo.fitDiameter / Math.max(w, h);
-  const scaleY = logo.stretch ? logo.fitDiameter / h : logo.fitDiameter / Math.max(w, h);
+  const [scaleX, scaleY] = logoScale(logo);
   const cx = w / 2;
   const cy = h / 2;
   const rot = (logo.rotation * Math.PI) / 180;
   const cosR = Math.cos(rot);
   const sinR = Math.sin(rot);
-  const sx = logo.mirror ? -1 : 1;
+  // Снизу рисунок зеркалим: смотрим на грань с обратной стороны.
+  const sx = (logo.mirror ? -1 : 1) * (logo.side === 'bottom' ? -1 : 1);
 
   return ([x, y]: Vec2): Vec2 => {
     const px = (x - cx) * scaleX * sx; // центрируем, масштабируем, зеркало
@@ -98,6 +120,36 @@ function logoPointTransform(logo: LogoSettings): (p: Vec2) => Vec2 {
     const ry = px * sinR + py * cosR;
     return [rx + logo.offsetX, ry + logo.offsetY];
   };
+}
+
+/** Уже занятые области нижней грани: отверстия под ножки и контуры надписей. */
+function bottomOccupied(
+  wasm: ManifoldToplevel,
+  trash: Trash,
+  params: CoasterParams,
+  input: BuildInput,
+  segments: number
+): CrossSection[] {
+  const { CrossSection } = wasm;
+  const out: CrossSection[] = [];
+  const f = params.feet;
+  if (f.enabled) {
+    for (let i = 0; i < f.count; i++) {
+      const a = ((f.angleOffset + (i * 360) / f.count) * Math.PI) / 180;
+      const circle = CrossSection.circle(f.holeDiameter / 2, Math.max(24, segments / 4));
+      out.push(trash.keep(circle.translate([(f.bcd / 2) * Math.cos(a), (f.bcd / 2) * Math.sin(a)])));
+    }
+  }
+  const texts: [Contour[] | undefined, CircleTextSettings][] = [
+    [input.bottomTextContours, params.bottomText],
+    [input.bottomText2Contours, params.bottomText2],
+  ];
+  for (const [contours, settings] of texts) {
+    if (settings.enabled && contours?.length) {
+      out.push(trash.keep(new CrossSection(contours as Vec2[][], 'EvenOdd')));
+    }
+  }
+  return out;
 }
 
 /** Главная сборка модели. wasm должен быть уже инициализирован (setup вызван). */
@@ -150,12 +202,23 @@ export function buildCoasterWith(
 
     const parts: ModelPart[] = [];
 
-    // --- Логотип ---
-    if (params.logo && params.logo.regions.some((r) => r.enabled)) {
-      const logo = params.logo;
+    // --- Логотипы (свой SVG на каждой грани) ---
+    const applyLogo = (logo: LogoSettings) => {
+      const bottom = logo.side === 'bottom';
+      const where = bottom ? 'снизу' : 'сверху';
       const depth = Math.min(logo.depth, t - 0.4);
       if (logo.depth >= t) {
-        warnings.push('Глубина логотипа больше толщины — уменьшена.');
+        warnings.push(`Глубина логотипа ${where} больше толщины — уменьшена.`);
+      }
+      const grow = logo.grow ?? 0;
+      if (logo.minStrokeWidth) {
+        const [sx, sy] = logoScale(logo);
+        const lineMm = logo.minStrokeWidth * Math.min(sx, sy) + grow;
+        if (lineMm < THIN_LINE) {
+          warnings.push(
+            `Линии логотипа ${where} тоньше ${THIN_LINE} мм (${lineMm.toFixed(2)} мм) — увеличьте размер или «Утолщение».`
+          );
+        }
       }
       const clipR = R - 0.6;
       const clip = trash.keep(CrossSection.circle(clipR, segments));
@@ -174,14 +237,32 @@ export function buildCoasterWith(
         }
         if (!shapeCS.length) continue;
         let cs = trash.keep(CrossSection.union(shapeCS));
+        if (grow) {
+          const grown = trash.keep(cs.offset(grow / 2, 'Round', 2, Math.max(16, segments / 8)));
+          cs = trash.keep(grown.simplify(0.002));
+        }
         cs = trash.keep(cs.intersect(clip));
         if (cs.isEmpty()) continue;
-        regionCS.push({ cs, color: reg.color, name: `logo_${reg.label}` });
+        regionCS.push({ cs, color: reg.color, name: `logo_${bottom ? 'bottom' : 'top'}_${reg.label}` });
       }
 
       if (regionCS.length) {
         // Полное «пятно» логотипа (для кармана inlay и для гравировки).
         const footprint = trash.keep(CrossSection.union(regionCS.map((r) => r.cs)));
+
+        if (bottom) {
+          const occupied = bottomOccupied(wasm, trash, params, input, segments);
+          if (occupied.length) {
+            const busy = trash.keep(CrossSection.union(occupied));
+            if (!trash.keep(footprint.intersect(busy)).isEmpty()) {
+              warnings.push('Логотип на нижней грани пересекается с ножками или надписью.');
+            }
+          }
+        }
+        // z нижней границы выдавливания: карман/резак, заливка заподлицо, рельеф наружу.
+        const pocketZ = bottom ? -EPS : t - depth;
+        const flushZ = bottom ? 0 : t - depth;
+        const embossZ = bottom ? -depth : t;
 
         // Композиция наложенных слоёв: верхний (нарисованный позже) выигрывает.
         // effective[i] = region[i] − объединение всех слоёв выше него.
@@ -197,23 +278,27 @@ export function buildCoasterWith(
         }
 
         if (logo.mode === 'inlay') {
-          const pocket = trash.keep(footprint.extrude(depth + EPS).translate([0, 0, t - depth]));
+          const pocket = trash.keep(footprint.extrude(depth + EPS).translate([0, 0, pocketZ]));
           base = trash.keep(base.subtract(pocket));
           for (const r of effective) {
-            const solid = trash.keep(r.cs.extrude(depth).translate([0, 0, t - depth]));
+            const solid = trash.keep(r.cs.extrude(depth).translate([0, 0, flushZ]));
             parts.push(meshToPart(solid, r.name, r.color));
           }
         } else if (logo.mode === 'emboss') {
           for (const r of effective) {
-            const solid = trash.keep(r.cs.extrude(depth).translate([0, 0, t]));
+            const solid = trash.keep(r.cs.extrude(depth).translate([0, 0, embossZ]));
             parts.push(meshToPart(solid, r.name, r.color));
           }
         } else {
           // engrave — гравировка всего пятна логотипа, один цвет базы
-          const cutter = trash.keep(footprint.extrude(depth + EPS).translate([0, 0, t - depth]));
+          const cutter = trash.keep(footprint.extrude(depth + EPS).translate([0, 0, pocketZ]));
           base = trash.keep(base.subtract(cutter));
         }
       }
+    };
+
+    for (const logo of [params.logo, params.bottomLogo]) {
+      if (logo && logo.regions.some((r) => r.enabled)) applyLogo(logo);
     }
 
     // --- Надписи по окружности (обе на нижней грани) ---

@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Module from 'manifold-3d';
 import { buildCoasterWith } from '../src/modeling.ts';
+import { strokeToShapes } from '../src/stroke.ts';
 import { registerFont, buildTextContours } from '../src/text.ts';
 import { build3mf, buildBinaryStl } from '../src/exporters.ts';
 import { defaultParams, type Contour } from '../src/types.ts';
@@ -81,6 +82,122 @@ async function run() {
     }
     assert(res.volume > 0, `объём > 0 (${mode})`);
     console.log(`✓ mode=${mode}: parts=${res.parts.length} tris=${tris} vol=${(res.volume / 1000).toFixed(1)}cm3 warns=${res.warnings.length}`);
+  }
+
+  // Логотип из обводки (SVG без заливки): контур-рамка + открытая ломаная
+  {
+    const frame = strokeToShapes(
+      [ [0, 0], [40, 0], [40, 40], [0, 40], [0, 0] ],
+      { width: 4, join: 'miter', cap: 'butt', miterLimit: 4 }
+    );
+    const line = strokeToShapes(
+      [ [8, 20], [20, 8], [32, 20] ],
+      { width: 3, join: 'round', cap: 'round', miterLimit: 4 }
+    );
+    assert(frame.length >= 8, 'у замкнутой обводки есть сегменты и стыки');
+    assert(line.length >= 4, 'у открытой обводки есть сегменты, стык и колпачки');
+
+    const pp = defaultParams();
+    pp.logo = {
+      regions: [
+        { id: 's1', shapes: frame, color: '#2244ff', enabled: true, label: 'Цвет 1' },
+        { id: 's2', shapes: line, color: '#ffaa00', enabled: true, label: 'Цвет 2' },
+      ],
+      srcWidth: 40,
+      srcHeight: 40,
+      minStrokeWidth: 3,
+      fitDiameter: 50,
+      rotation: 0,
+      offsetX: 0,
+      offsetY: 0,
+      mirror: false,
+      mode: 'inlay',
+      depth: 0.8,
+    };
+    const res = buildCoasterWith(wasm, pp, {});
+    assert(res.parts.length === 3, 'база + два цвета обводки');
+    for (const p of res.parts) assert(p.indices.length > 0, `непустая часть ${p.name}`);
+    console.log(`✓ stroke logo: shapes=${frame.length + line.length} parts=${res.parts.length}`);
+
+    // Логотип на нижней грани: свой слот, зеркалится по X и уходит вниз от z = 0
+    pp.bottomLogo = { ...structuredClone(pp.logo), side: 'bottom' };
+    pp.logo = null;
+    pp.feet.enabled = false;
+    for (const mode of ['inlay', 'emboss', 'engrave'] as const) {
+      pp.bottomLogo.mode = mode;
+      const bottomRes = buildCoasterWith(wasm, pp, {});
+      const logoParts = bottomRes.parts.filter((p) => p.name.startsWith('logo_'));
+      for (const p of logoParts) {
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        for (let i = 2; i < p.positions.length; i += 3) {
+          minZ = Math.min(minZ, p.positions[i]);
+          maxZ = Math.max(maxZ, p.positions[i]);
+        }
+        assert(maxZ <= pp.thickness / 2, `логотип снизу: ${p.name} в нижней половине (maxZ=${maxZ})`);
+        if (mode === 'emboss') assert(minZ < 0, 'рельеф снизу выступает ниже z=0');
+      }
+      assert(bottomRes.volume > 0, `объём > 0 (снизу, ${mode})`);
+      console.log(`✓ логотип снизу mode=${mode}: parts=${bottomRes.parts.length}`);
+    }
+
+    // Пересечение с ножками — предупреждение
+    pp.bottomLogo.mode = 'engrave';
+    pp.feet.enabled = true;
+    pp.feet.bcd = 20;
+    pp.bottomLogo.fitDiameter = 60;
+    const clash = buildCoasterWith(wasm, pp, {});
+    assert(clash.warnings.some((w) => w.includes('пересекается')), 'предупреждение о пересечении снизу');
+    console.log('✓ collision warning:', clash.warnings.find((w) => w.includes('пересекается')));
+    pp.feet.enabled = false;
+
+    // Два разных логотипа одновременно: свой сверху, свой снизу
+    pp.logo = {
+      regions: [{ id: 't1', shapes: line, color: '#00aa55', enabled: true, label: 'Цвет 1' }],
+      srcWidth: 40,
+      srcHeight: 40,
+      fitDiameter: 40,
+      rotation: 0,
+      offsetX: 0,
+      offsetY: 0,
+      mirror: false,
+      mode: 'emboss',
+      side: 'top',
+      depth: 0.8,
+    };
+    pp.bottomLogo.mode = 'emboss';
+    pp.bottomLogo.fitDiameter = 50;
+    const both = buildCoasterWith(wasm, pp, {});
+    const names = both.parts.map((p) => p.name);
+    assert(names.some((n) => n.startsWith('logo_top_')), 'есть части логотипа сверху');
+    assert(names.some((n) => n.startsWith('logo_bottom_')), 'есть части логотипа снизу');
+    console.log('✓ два логотипа:', names.join(', '));
+
+    // Тонкие линии на малом размере — предупреждение
+    pp.logo = null;
+    pp.bottomLogo.fitDiameter = 10;
+    const thin = buildCoasterWith(wasm, pp, {});
+    assert(thin.warnings.some((w) => w.includes('тоньше')), 'предупреждение о тонких линиях');
+    console.log('✓ thin-line warning:', thin.warnings.find((w) => w.includes('тоньше')));
+
+    // Утолщение линий: снимает предупреждение о тонких линиях
+    pp.bottomLogo.grow = 0.6;
+    const grown = buildCoasterWith(wasm, pp, {});
+    assert(!grown.warnings.some((w) => w.includes('тоньше')), 'утолщение снимает предупреждение');
+
+    // ...и расширяет вырезаемую гравировкой канавку
+    pp.bottomLogo.mode = 'engrave';
+    pp.bottomLogo.fitDiameter = 50;
+    const volAt = (g: number) => {
+      pp.bottomLogo!.grow = g;
+      return buildCoasterWith(wasm, pp, {}).volume;
+    };
+    const [vMinus, v0, vPlus] = [volAt(-0.5), volAt(0), volAt(0.6)];
+    assert(vPlus < v0 && v0 < vMinus, 'больше утолщение — больше выбрано материала');
+    console.log(
+      `✓ grow: гравировка при −0.5/0/+0.6 мм → объём ${vMinus.toFixed(0)}/${v0.toFixed(0)}/${vPlus.toFixed(0)} мм³`
+    );
+    pp.bottomLogo.grow = 0;
   }
 
   // Проверка предупреждений: слишком глубокие ножки

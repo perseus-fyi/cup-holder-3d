@@ -28,6 +28,9 @@ export interface LogoRegion {
 
 export type LogoMode = 'inlay' | 'emboss' | 'engrave';
 
+/** Грань, на которую наносится логотип. */
+export type LogoSide = 'top' | 'bottom';
+
 export interface LogoSettings {
   /** Итоговые участки (после объединения похожих цветов) — их использует модель. */
   regions: LogoRegion[];
@@ -38,6 +41,14 @@ export interface LogoSettings {
   /** Габариты исходного рисунка (для нормализации/вписывания). */
   srcWidth: number;
   srcHeight: number;
+  /** Самая тонкая обводка исходного SVG (единицы SVG, 0 — обводок не было). */
+  minStrokeWidth?: number;
+  /** В исходном SVG есть пути без заливки — можно предложить залить контуры. */
+  hasOutlines?: boolean;
+  /** Заливать контуры (fill="none") силуэтом, а не только рисовать линии. */
+  fillOutlines?: boolean;
+  /** Исходный текст SVG — нужен для переразбора при смене режима заливки. */
+  sourceSvg?: string;
   /** Целевой диаметр области логотипа на верхней грани (мм). */
   fitDiameter: number;
   /** Поворот логотипа (градусы). */
@@ -53,8 +64,19 @@ export interface LogoSettings {
    * engrave — гравировка (углубление, один цвет базы).
    */
   mode: LogoMode;
+  /**
+   * Грань, на которую нанесён логотип (задаётся слотом в CoasterParams). Снизу
+   * рисунок зеркалится по X, чтобы при перевороте костера читаться как в SVG.
+   */
+  side?: LogoSide;
   /** Глубина кармана/гравировки или высота рельефа (мм). */
   depth: number;
+  /**
+   * Утолщение участков (мм): контуры раздуваются на grow/2 в каждую сторону.
+   * Плюс — линии и заливки толще (тонкие контуры доводятся до печатной ширины),
+   * минус — тоньше (например, зазор для посадки вставки).
+   */
+  grow?: number;
   /** Растягивать без сохранения пропорций (заполнить квадрат fitDiameter). */
   stretch?: boolean;
 }
@@ -113,7 +135,10 @@ export interface CoasterParams {
   /** Цвет основы (#RRGGBB). */
   baseColor: string;
 
+  /** Логотип на верхней грани. */
   logo: LogoSettings | null;
+  /** Отдельный логотип на нижней грани (свой SVG и свои настройки). */
+  bottomLogo: LogoSettings | null;
   /** Первая надпись на нижней грани (по умолчанию по нижней дуге). */
   bottomText: CircleTextSettings;
   /** Вторая надпись на нижней грани (по умолчанию по верхней дуге, напротив первой). */
@@ -129,6 +154,8 @@ export interface ModelPart {
   positions: Float32Array;
   /** Индексы треугольников. */
   indices: Uint32Array;
+  /** Нормали вершин: гладкие на скруглениях, разрывные на острых рёбрах. */
+  normals?: Float32Array;
 }
 
 export interface BuildResult {
@@ -147,6 +174,7 @@ export function defaultParams(): CoasterParams {
     segments: 192,
     baseColor: '#3a4252',
     logo: null,
+    bottomLogo: null,
     bottomText: {
       enabled: true,
       text: '2026',

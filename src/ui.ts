@@ -1,13 +1,17 @@
-import type { CircleTextSettings, CoasterParams, LogoRegion } from './types';
+import type { CircleTextSettings, CoasterParams, LogoRegion, LogoSide } from './types';
 import { mergeSimilarColors } from './svg';
 
 export interface UICtx {
   params: CoasterParams;
   getFonts: () => { key: string; label: string }[];
   requestRebuild: () => void;
-  onLoadSvg: (file: File) => Promise<void> | void;
+  onLoadSvg: (file: File, side: LogoSide) => Promise<void> | void;
   onLoadFont: (file: File) => Promise<string | undefined>;
-  onClearLogo: () => void;
+  onClearLogo: (side: LogoSide) => void;
+  /** Копирует настройки логотипа верхней грани на нижнюю. */
+  onCopyLogoDown: () => void;
+  /** Переразбирает SVG: заливать контуры силуэтом или оставить только линии. */
+  onSetFillOutlines: (side: LogoSide, fill: boolean) => void;
   export3mf: () => void;
   exportStlZip: () => void;
   exportStl: () => void;
@@ -154,10 +158,15 @@ export function buildControls(root: HTMLElement, ctx: UICtx): ControlsApi {
     root.append(wrap);
   }
 
-  // ===== Логотип =====
-  const logoSec = section('Логотип (SVG)');
-  root.append(logoSec.wrap);
-  const refreshLogo = () => renderLogoSection(logoSec.body, ctx);
+  // ===== Логотипы (свой SVG на каждой грани) =====
+  const topSec = section('Логотип сверху (SVG)');
+  root.append(topSec.wrap);
+  const bottomSec = section('Логотип снизу (SVG)', !p.bottomLogo);
+  root.append(bottomSec.wrap);
+  const refreshLogo = () => {
+    renderLogoSection(topSec.body, ctx, 'top');
+    renderLogoSection(bottomSec.body, ctx, 'bottom');
+  };
   refreshLogo();
 
   // ===== Надписи по окружности (сверху и снизу) =====
@@ -304,22 +313,53 @@ function buildTextSection(
   return fontSel;
 }
 
-function renderLogoSection(body: HTMLElement, ctx: UICtx) {
+function renderLogoSection(body: HTMLElement, ctx: UICtx, side: LogoSide) {
   const p = ctx.params;
   const rebuild = ctx.requestRebuild;
+  const bottom = side === 'bottom';
   body.innerHTML = '';
 
   body.append(
-    fileButton('Загрузить SVG (логотип)', '.svg,image/svg+xml', (file) => ctx.onLoadSvg(file))
+    fileButton(`Загрузить SVG (${bottom ? 'нижняя грань' : 'верхняя грань'})`, '.svg,image/svg+xml', (file) =>
+      ctx.onLoadSvg(file, side)
+    )
   );
 
-  if (!p.logo || !p.logo.regions.length) {
-    body.append(el('p', { class: 'hint', text: 'Загрузите SVG. Заливаемые участки определятся по цветам — каждому можно назначить свой цвет печати.' }));
+  const slot = bottom ? p.bottomLogo : p.logo;
+  if (!slot || !slot.regions.length) {
+    body.append(
+      el('p', {
+        class: 'hint',
+        text: bottom
+          ? 'Свой SVG на нижней грани — независимо от верхнего. Рисунок зеркалится автоматически, чтобы читаться при перевороте костера.'
+          : 'Загрузите SVG. Участки определятся по цветам — каждому можно назначить свой цвет печати. Контурные SVG без заливки (fill="none") тоже подходят: обводки переводятся в печатные линии своей толщины.',
+      })
+    );
+    if (bottom && p.logo) {
+      body.append(
+        el('div', { class: 'btn-row', style: 'margin-top:6px' }, [
+          el('button', { text: 'Взять логотип сверху', onClick: ctx.onCopyLogoDown }),
+        ])
+      );
+    }
     return;
   }
 
-  const logo = p.logo;
+  const logo = slot;
 
+  if (logo.hasOutlines) {
+    selectRow(
+      body,
+      'Контуры SVG',
+      [
+        { value: 'lines', label: 'Линии по контуру' },
+        { value: 'fill', label: 'Залить фигуру целиком' },
+      ],
+      () => (logo.fillOutlines ? 'fill' : 'lines'),
+      (v) => ctx.onSetFillOutlines(side, v === 'fill'),
+      () => {}
+    );
+  }
   selectRow(
     body,
     'Способ',
@@ -334,6 +374,7 @@ function renderLogoSection(body: HTMLElement, ctx: UICtx) {
   );
   sliderRow(body, 'Размер (вписать в Ø)', () => logo.fitDiameter, (v) => (logo.fitDiameter = v), 10, p.diameter, 1, 'мм', rebuild);
   sliderRow(body, 'Глубина/высота', () => logo.depth, (v) => (logo.depth = v), 0.2, 3, 0.1, 'мм', rebuild);
+  sliderRow(body, 'Утолщение линий', () => logo.grow ?? 0, (v) => (logo.grow = v), -1, 3, 0.1, 'мм', rebuild);
   sliderRow(body, 'Поворот', () => logo.rotation, (v) => (logo.rotation = v), -180, 180, 5, '°', rebuild);
   sliderRow(body, 'Сдвиг X', () => logo.offsetX, (v) => (logo.offsetX = v), -40, 40, 0.5, 'мм', rebuild);
   sliderRow(body, 'Сдвиг Y', () => logo.offsetY, (v) => (logo.offsetY = v), -40, 40, 0.5, 'мм', rebuild);
@@ -346,7 +387,7 @@ function renderLogoSection(body: HTMLElement, ctx: UICtx) {
         onClick: () => {
           logo.offsetX = 0;
           logo.offsetY = 0;
-          renderLogoSection(body, ctx);
+          renderLogoSection(body, ctx, side);
           rebuild();
         },
       }),
@@ -354,14 +395,21 @@ function renderLogoSection(body: HTMLElement, ctx: UICtx) {
         text: 'Макс. размер',
         onClick: () => {
           logo.fitDiameter = Math.max(10, Math.round(p.diameter - 4));
-          renderLogoSection(body, ctx);
+          renderLogoSection(body, ctx, side);
           rebuild();
         },
       }),
     ])
   );
   body.append(
-    el('p', { class: 'hint', text: '«Растянуть» + «Макс. размер» = логотип заполняет всю грань (по краям обрезается окружностью).' })
+    el('p', {
+      class: 'hint',
+      text:
+        (bottom
+          ? 'Рисунок зеркалится автоматически — читается при перевороте костера. Следите, чтобы он не налез на ножки и надписи: приложение предупредит о пересечении. '
+          : '«Растянуть» + «Макс. размер» = логотип заполняет всю грань (по краям обрезается окружностью). ') +
+        '«Контуры SVG» → «Залить фигуру целиком» превращает контурный рисунок в силуэт: его можно вогнуть гравировкой целиком, а не по линиям. «Утолщение линий» раздувает участки: плюс — тонкие контуры доходят до печатной ширины (для гравировки берите 1–1.5 мм), минус — зазор для посадки вставки.',
+    })
   );
 
   // Объединение похожих цветов (схлопывание оттенков/градиентов).
@@ -391,11 +439,11 @@ function renderLogoSection(body: HTMLElement, ctx: UICtx) {
   body.append(dynamic);
   renderDynamic();
 
-  body.append(
-    el('div', { class: 'btn-row', style: 'margin-top:8px' }, [
-      el('button', { class: 'ghost', text: 'Убрать логотип', onClick: ctx.onClearLogo }),
-    ])
-  );
+  const actions = [el('button', { class: 'ghost', text: 'Убрать логотип', onClick: () => ctx.onClearLogo(side) })];
+  if (bottom && p.logo) {
+    actions.unshift(el('button', { text: 'Взять логотип сверху', onClick: ctx.onCopyLogoDown }));
+  }
+  body.append(el('div', { class: 'btn-row', style: 'margin-top:8px' }, actions));
 
   function renderDynamic() {
     dynamic.innerHTML = '';

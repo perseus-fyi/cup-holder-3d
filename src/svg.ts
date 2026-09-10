@@ -1,6 +1,8 @@
+import { Color } from 'three';
 import { SVGLoader } from 'three/addons/loaders/SVGLoader.js';
-import type { Contour, LogoRegion, LogoSettings, LogoShape, Vec2 } from './types';
+import type { Contour, LogoRegion, LogoSettings, LogoShape, LogoSide, Vec2 } from './types';
 import { emptyBounds, expandBounds, signedArea } from './geom';
+import { strokeToShapes, type StrokeStyle } from './stroke';
 
 const CURVE_DIVISIONS = 16;
 const DEFAULT_MERGE = 18;
@@ -108,15 +110,44 @@ function parseGradients(svgText: string): Map<string, string> {
   return out;
 }
 
+/** Цвет заливки/обводки в #RRGGBB; url(#id) разрешается через градиенты. */
+function resolveColor(raw: string, gradients: Map<string, string>): string | null {
+  const m = /url\(\s*#([^)\s]+)\s*\)/.exec(raw);
+  if (m) return gradients.get(m[1]) ?? null;
+  const rgb = hexToRgb(raw);
+  if (rgb) return rgbToHex(rgb);
+  try {
+    return '#' + new Color().setStyle(raw).getHexString();
+  } catch {
+    return null;
+  }
+}
+
 // ---------------- парсинг SVG ----------------
+export interface ParseOptions {
+  /**
+   * Заливать пути без заливки (`fill="none"`): вместо одних линий получается
+   * силуэт — область, ограниченная контуром. Цвет берётся от обводки.
+   */
+  fillOutlines?: boolean;
+}
+
 /**
  * Разбирает SVG в исходные участки (по точным цветам, с разрешением градиентов).
+ * Обводки (stroke) переводятся в такие же заливаемые фигуры — SVG без заливок
+ * (fill="none") тоже даёт печатный логотип.
  * Координаты — в системе SVG (y вниз), смещены так, что bbox начинается в (0,0).
  */
-export function parseSvg(svgText: string): {
+export function parseSvg(
+  svgText: string,
+  opts: ParseOptions = {}
+): {
   regions: LogoRegion[];
   srcWidth: number;
   srcHeight: number;
+  minStrokeWidth: number;
+  /** В SVG есть пути без заливки — значит, имеет смысл предлагать «залить контуры». */
+  hasOutlines: boolean;
 } {
   const gradients = parseGradients(svgText);
   const loader = new SVGLoader();
@@ -124,22 +155,15 @@ export function parseSvg(svgText: string): {
 
   // Группируем фигуры по точному цвету, сохраняя порядок первого появления.
   const byColor = new Map<string, LogoShape[]>();
-
-  for (const path of data.paths) {
-    const style = (path as any).userData?.style ?? {};
-    const fillRaw: string | undefined = style.fill;
-    if (!fillRaw || fillRaw === 'none') continue;
-
-    let color: string;
-    const m = /url\(\s*#([^)\s]+)\s*\)/.exec(fillRaw);
-    if (m && gradients.has(m[1])) {
-      color = gradients.get(m[1])!;
-    } else {
-      color = '#' + (path as any).color.getHexString();
-    }
-
-    const shapes = SVGLoader.createShapes(path);
-    for (const shape of shapes) {
+  const add = (color: string, shapes: LogoShape[]) => {
+    if (!shapes.length) return;
+    const arr = byColor.get(color);
+    if (arr) arr.push(...shapes);
+    else byColor.set(color, shapes);
+  };
+  const fillShapes = (path: unknown): LogoShape[] => {
+    const filled: LogoShape[] = [];
+    for (const shape of SVGLoader.createShapes(path as any)) {
       const pts = shape.extractPoints(CURVE_DIVISIONS);
       const outer = toContour(pts.shape);
       if (!outer) continue;
@@ -148,9 +172,54 @@ export function parseSvg(svgText: string): {
         const h = toContour(hole);
         if (h) holes.push(h);
       }
-      const arr = byColor.get(color);
-      if (arr) arr.push({ outer, holes });
-      else byColor.set(color, [{ outer, holes }]);
+      filled.push({ outer, holes });
+    }
+    return filled;
+  };
+  let minStrokeWidth = Infinity;
+  let hasOutlines = false;
+
+  for (const path of data.paths) {
+    const style = (path as any).userData?.style ?? {};
+
+    const fillRaw: string | undefined = style.fill;
+    const strokeRaw: string | undefined = style.stroke;
+    if (fillRaw && fillRaw !== 'none') {
+      const gradientColor = /url\(\s*#([^)\s]+)\s*\)/.exec(fillRaw);
+      const color =
+        gradientColor && gradients.has(gradientColor[1])
+          ? gradients.get(gradientColor[1])!
+          : '#' + (path as any).color.getHexString();
+      add(color, fillShapes(path));
+    } else {
+      hasOutlines = true;
+      if (opts.fillOutlines) {
+        const color = (strokeRaw && resolveColor(strokeRaw, gradients)) || '#000000';
+        add(color, fillShapes(path));
+      }
+    }
+
+    // Обводка рисуется поверх собственной заливки — добавляем её после.
+    const strokeWidth: number = style.strokeWidth ?? 0;
+    if (strokeRaw && strokeRaw !== 'none' && strokeWidth > 0) {
+      const color = resolveColor(strokeRaw, gradients);
+      if (color) {
+        const strokeStyle: StrokeStyle = {
+          width: strokeWidth,
+          join: style.strokeLineJoin ?? 'miter',
+          cap: style.strokeLineCap ?? 'butt',
+          miterLimit: style.strokeMiterLimit ?? 4,
+        };
+        const outlined: LogoShape[] = [];
+        for (const sub of (path as any).subPaths ?? []) {
+          const pts: Vec2[] = sub.getPoints(CURVE_DIVISIONS).map((p: any): Vec2 => [p.x, p.y]);
+          outlined.push(...strokeToShapes(pts, strokeStyle));
+        }
+        if (outlined.length) {
+          minStrokeWidth = Math.min(minStrokeWidth, strokeWidth);
+          add(color, outlined);
+        }
+      }
     }
   }
 
@@ -161,7 +230,9 @@ export function parseSvg(svgText: string): {
       for (const [x, y] of sh.outer) expandBounds(b, x, y);
     }
   }
-  if (!isFinite(b.minX)) return { regions: [], srcWidth: 1, srcHeight: 1 };
+  if (!isFinite(b.minX)) {
+    return { regions: [], srcWidth: 1, srcHeight: 1, minStrokeWidth: 0, hasOutlines };
+  }
 
   const shiftC = (c: Contour): Contour => c.map(([x, y]): Vec2 => [x - b.minX, y - b.minY]);
   const regions: LogoRegion[] = [];
@@ -177,7 +248,13 @@ export function parseSvg(svgText: string): {
     i++;
   }
 
-  return { regions, srcWidth: b.maxX - b.minX || 1, srcHeight: b.maxY - b.minY || 1 };
+  return {
+    regions,
+    srcWidth: b.maxX - b.minX || 1,
+    srcHeight: b.maxY - b.minY || 1,
+    minStrokeWidth: isFinite(minStrokeWidth) ? minStrokeWidth : 0,
+    hasOutlines,
+  };
 }
 
 function toContour(points: { x: number; y: number }[]): Contour | null {
@@ -272,7 +349,8 @@ export function mergeSimilarColors(regions: LogoRegion[], threshold: number): Lo
 /** Собирает LogoSettings из результата парсинга и применяет объединение цветов. */
 export function makeLogoSettings(
   parsed: ReturnType<typeof parseSvg>,
-  prev?: LogoSettings | null
+  prev?: LogoSettings | null,
+  side: LogoSide = 'top'
 ): LogoSettings {
   const threshold = prev?.mergeThreshold ?? DEFAULT_MERGE;
   const sourceRegions = parsed.regions;
@@ -282,6 +360,10 @@ export function makeLogoSettings(
     regions: mergeSimilarColors(sourceRegions, threshold),
     srcWidth: parsed.srcWidth,
     srcHeight: parsed.srcHeight,
+    minStrokeWidth: parsed.minStrokeWidth,
+    hasOutlines: parsed.hasOutlines,
+    fillOutlines: prev?.fillOutlines ?? false,
+    sourceSvg: prev?.sourceSvg,
     fitDiameter: prev?.fitDiameter ?? 50,
     rotation: prev?.rotation ?? 0,
     offsetX: prev?.offsetX ?? 0,
@@ -289,6 +371,8 @@ export function makeLogoSettings(
     mirror: prev?.mirror ?? false,
     stretch: prev?.stretch ?? false,
     mode: prev?.mode ?? 'inlay',
+    side,
     depth: prev?.depth ?? 0.8,
+    grow: prev?.grow ?? 0,
   };
 }

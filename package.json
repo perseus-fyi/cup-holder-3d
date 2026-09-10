@@ -1,6 +1,6 @@
 {
   "name": "cup-holder-3d",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Параметрический генератор 3D-моделей костеров (подстаканников) для 3D-печати",
   "type": "module",
   "scripts": {

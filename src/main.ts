@@ -2,7 +2,7 @@ import './style.css';
 import type { ManifoldToplevel } from 'manifold-3d';
 import { getManifold } from './manifold-setup';
 import { defaultParams } from './types';
-import type { BuildResult, Contour, CoasterParams } from './types';
+import type { BuildResult, Contour, CoasterParams, LogoSettings, LogoSide } from './types';
 import { buildCoasterWith } from './modeling';
 import { Viewer } from './viewer';
 import { buildControls, type ControlsApi, type UICtx } from './ui';
@@ -84,20 +84,32 @@ function requestRebuild() {
   });
 }
 
-async function onLoadSvg(file: File) {
+function setLogo(side: LogoSide, logo: LogoSettings) {
+  if (side === 'bottom') params.bottomLogo = logo;
+  else params.logo = logo;
+  controls.refreshLogo();
+  rebuildNow();
+  const where = side === 'bottom' ? 'снизу' : 'сверху';
+  const src = logo.sourceRegions?.length ?? logo.regions.length;
+  const out = logo.regions.length;
+  setStatus(
+    src === out ? `Логотип ${where}: ${out} цв.` : `Логотип ${where}: ${src} оттенков → ${out} цв.`,
+    ''
+  );
+}
+
+async function onLoadSvg(file: File, side: LogoSide) {
   try {
     const text = await file.text();
     const parsed = parseSvg(text);
     if (!parsed.regions.length) {
-      setStatus('В SVG не найдено заливок (fill)', 'error');
+      setStatus('В SVG не найдено ни заливок, ни обводок', 'error');
       return;
     }
-    params.logo = makeLogoSettings(parsed, params.logo);
-    controls.refreshLogo();
-    rebuildNow();
-    const src = params.logo.sourceRegions?.length ?? params.logo.regions.length;
-    const out = params.logo.regions.length;
-    setStatus(src === out ? `Логотип: ${out} цв.` : `Логотип: ${src} оттенков → ${out} цв.`, '');
+    const prev = side === 'bottom' ? params.bottomLogo : params.logo;
+    const logo = makeLogoSettings(parsed, prev, side);
+    logo.sourceSvg = text;
+    setLogo(side, logo);
   } catch (e) {
     console.error(e);
     setStatus('Не удалось разобрать SVG', 'error');
@@ -118,8 +130,33 @@ async function onLoadFont(file: File): Promise<string | undefined> {
   }
 }
 
-function onClearLogo() {
-  params.logo = null;
+function onClearLogo(side: LogoSide) {
+  if (side === 'bottom') params.bottomLogo = null;
+  else params.logo = null;
+  controls.refreshLogo();
+  rebuildNow();
+}
+
+function onSetFillOutlines(side: LogoSide, fill: boolean) {
+  const prev = side === 'bottom' ? params.bottomLogo : params.logo;
+  if (!prev?.sourceSvg) return;
+  try {
+    const parsed = parseSvg(prev.sourceSvg, { fillOutlines: fill });
+    if (!parsed.regions.length) {
+      setStatus('С этой настройкой в SVG не осталось фигур', 'error');
+      return;
+    }
+    const logo = makeLogoSettings(parsed, { ...prev, fillOutlines: fill }, side);
+    setLogo(side, logo);
+  } catch (e) {
+    console.error(e);
+    setStatus('Не удалось разобрать SVG', 'error');
+  }
+}
+
+function onCopyLogoDown() {
+  if (!params.logo) return;
+  params.bottomLogo = { ...structuredClone(params.logo), side: 'bottom' };
   controls.refreshLogo();
   rebuildNow();
 }
@@ -138,6 +175,8 @@ async function main() {
     onLoadSvg,
     onLoadFont,
     onClearLogo,
+    onCopyLogoDown,
+    onSetFillOutlines,
     export3mf: () => lastResult && export3mf(lastResult.parts),
     exportStlZip: () => lastResult && exportStlZip(lastResult.parts),
     exportStl: () => lastResult && exportSingleStl(lastResult.parts),
@@ -153,13 +192,15 @@ async function main() {
   if (import.meta.env.DEV) {
     (window as any).coaster = {
       params,
+      viewer,
       rebuild: rebuildNow,
       view: (v: 'iso' | 'top' | 'bottom') => viewer.frameModel(v),
       flip: (on: boolean) => viewer.setFlip(on),
-      setMerge: (t: number) => {
-        if (params.logo?.sourceRegions) {
-          params.logo.mergeThreshold = t;
-          params.logo.regions = mergeSimilarColors(params.logo.sourceRegions, t);
+      setMerge: (t: number, side: LogoSide = 'top') => {
+        const logo = side === 'bottom' ? params.bottomLogo : params.logo;
+        if (logo?.sourceRegions) {
+          logo.mergeThreshold = t;
+          logo.regions = mergeSimilarColors(logo.sourceRegions, t);
           controls.refreshLogo();
           rebuildNow();
         }
