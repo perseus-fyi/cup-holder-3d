@@ -79,6 +79,13 @@ export interface LogoSettings {
   grow?: number;
   /** Растягивать без сохранения пропорций (заполнить квадрат fitDiameter). */
   stretch?: boolean;
+  /**
+   * Наносить не заливку, а только обводку силуэта. Линия идёт внутрь от края,
+   * поэтому габариты рисунка не меняются; середина остаётся базовым цветом.
+   */
+  outline?: boolean;
+  /** Толщина обводки силуэта (мм), когда включён outline. */
+  outlineWidth?: number;
 }
 
 export type TextMode = 'engrave' | 'emboss';

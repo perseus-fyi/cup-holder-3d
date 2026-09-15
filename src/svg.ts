@@ -374,5 +374,7 @@ export function makeLogoSettings(
     side,
     depth: prev?.depth ?? 0.8,
     grow: prev?.grow ?? 0,
+    outline: prev?.outline ?? false,
+    outlineWidth: prev?.outlineWidth ?? 1.5,
   };
 }

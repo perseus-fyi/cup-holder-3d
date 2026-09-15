@@ -274,6 +274,26 @@ export function buildCoasterWith(
         regionCS.push({ cs, color: reg.color, name: `logo_${bottom ? 'bottom' : 'top'}_${reg.label}` });
       }
 
+      // Контур: вместо заливки — линия внутрь от края силуэта. Кольцо строим по
+      // объединению регионов и режем им каждый регион, чтобы цвета сохранились.
+      if (logo.outline && regionCS.length) {
+        const w = Math.max(0.05, logo.outlineWidth ?? 1.5);
+        if (w < THIN_LINE) {
+          warnings.push(`Контур логотипа ${where} тоньше ${THIN_LINE} мм — линия может не пропечататься.`);
+        }
+        const silhouette = trash.keep(CrossSection.union(regionCS.map((r) => r.cs)));
+        const inner = trash.keep(silhouette.offset(-w, 'Round', 2, Math.max(16, segments / 8)));
+        const ring = trash.keep(silhouette.subtract(inner));
+        const outlined = regionCS
+          .map((r) => ({ ...r, cs: trash.keep(r.cs.intersect(ring)) }))
+          .filter((r) => !r.cs.isEmpty());
+        if (!outlined.length) {
+          warnings.push(`Контур логотипа ${where} не построился — уменьшите толщину контура.`);
+        }
+        regionCS.length = 0;
+        regionCS.push(...outlined);
+      }
+
       if (regionCS.length) {
         // Полное «пятно» логотипа (для кармана inlay и для гравировки).
         const footprint = trash.keep(CrossSection.union(regionCS.map((r) => r.cs)));

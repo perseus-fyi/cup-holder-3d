@@ -173,6 +173,68 @@ async function run() {
     assert(names.some((n) => n.startsWith('logo_bottom_')), 'есть части логотипа снизу');
     console.log('✓ два логотипа:', names.join(', '));
 
+    // Контур снизу: от заливки остаётся только обводка силуэта
+    {
+      const op = structuredClone(pp);
+      op.logo = null;
+      op.feet.enabled = false;
+      op.bottomText.enabled = false;
+      op.bottomText2.enabled = false;
+      op.bottomLogo = {
+        regions: [
+          { id: 'o1', shapes: [{ outer: [[0, 0], [40, 0], [40, 40], [0, 40]], holes: [] }], color: '#2244ff', enabled: true, label: 'Цвет 1' },
+        ],
+        srcWidth: 40,
+        srcHeight: 40,
+        fitDiameter: 50,
+        rotation: 0,
+        offsetX: 0,
+        offsetY: 0,
+        mirror: false,
+        mode: 'emboss',
+        side: 'bottom',
+        depth: 0.8,
+      };
+      const partVolume = (logoOutline: boolean, width = 1.5) => {
+        op.bottomLogo!.outline = logoOutline;
+        op.bottomLogo!.outlineWidth = width;
+        const res = buildCoasterWith(wasm, op, {});
+        const part = res.parts.find((p) => p.name.startsWith('logo_bottom_'));
+        assert(part && part.indices.length > 0, `непустая часть логотипа (outline=${logoOutline})`);
+        return { res, tris: part!.indices.length / 3 };
+      };
+      const filled = partVolume(false);
+      const outlined = partVolume(true);
+      // У квадрата 50×50 мм контур 1.5 мм — это рамка: площадь много меньше заливки,
+      // а границ (и треугольников) больше.
+      assert(outlined.tris > filled.tris, 'у контура больше граней, чем у сплошной заливки');
+
+      // Гравировка контуром выбирает меньше материала, чем гравировка заливкой
+      op.bottomLogo.mode = 'engrave';
+      op.bottomLogo.outline = false;
+      const volFill = buildCoasterWith(wasm, op, {}).volume;
+      op.bottomLogo.outline = true;
+      const volOutline = buildCoasterWith(wasm, op, {}).volume;
+      assert(volOutline > volFill, 'контур выбирает меньше материала, чем заливка');
+      console.log(
+        `✓ контур снизу: трис ${filled.tris}→${outlined.tris}, объём гравировки ${volFill.toFixed(0)}→${volOutline.toFixed(0)} мм³`
+      );
+
+      // Слишком тонкий контур — предупреждение
+      op.bottomLogo.outlineWidth = 0.5;
+      const thinOutline = buildCoasterWith(wasm, op, {});
+      assert(
+        thinOutline.warnings.some((w) => w.includes('Контур логотипа снизу тоньше')),
+        'предупреждение о тонком контуре'
+      );
+
+      // Контур толще половины фигуры — кольцо вырождается в сплошную заливку
+      op.bottomLogo.outlineWidth = 40;
+      const fat = buildCoasterWith(wasm, op, {});
+      assert(fat.volume <= volFill + 1e-6, 'очень толстый контур не тоньше заливки');
+      console.log('✓ контур: тонкая линия предупреждает, толстая вырождается в заливку');
+    }
+
     // Тонкие линии на малом размере — предупреждение
     pp.logo = null;
     pp.bottomLogo.fitDiameter = 10;
