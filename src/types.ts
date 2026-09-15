@@ -109,6 +109,25 @@ export interface CircleTextSettings {
 /** @deprecated используйте CircleTextSettings */
 export type BottomTextSettings = CircleTextSettings;
 
+/** Обводка по периметру верхней грани — кольцевая линия вдоль кромки. */
+export interface RimSettings {
+  enabled: boolean;
+  /** Ширина кольца (мм). */
+  width: number;
+  /** Отступ внешней стороны кольца от кромки костера (мм). */
+  inset: number;
+  /** Глубина гравировки/кармана или высота рельефа (мм). */
+  depth: number;
+  /**
+   * inlay  — заподлицо: кольцевой карман, заполненный своим цветом;
+   * emboss — выпуклый буртик над верхней гранью;
+   * engrave — вогнутая канавка.
+   */
+  mode: LogoMode;
+  /** Цвет кольца (для inlay и emboss). */
+  color: string;
+}
+
 export interface FeetSettings {
   enabled: boolean;
   /** Количество отверстий. */
@@ -135,6 +154,8 @@ export interface CoasterParams {
   /** Цвет основы (#RRGGBB). */
   baseColor: string;
 
+  /** Обводка по периметру верхней грани. */
+  rim: RimSettings;
   /** Логотип на верхней грани. */
   logo: LogoSettings | null;
   /** Отдельный логотип на нижней грани (свой SVG и свои настройки). */
@@ -173,6 +194,14 @@ export function defaultParams(): CoasterParams {
     topChamfer: 0.8,
     segments: 192,
     baseColor: '#3a4252',
+    rim: {
+      enabled: false,
+      width: 2,
+      inset: 3,
+      depth: 0.6,
+      mode: 'engrave',
+      color: '#e0e0e0',
+    },
     logo: null,
     bottomLogo: null,
     bottomText: {

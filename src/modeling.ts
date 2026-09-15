@@ -71,9 +71,14 @@ function meshToPart(m: Manifold, name: string, color: string): ModelPart {
   return { name, color, positions, indices, normals };
 }
 
+/** Фаска, реально построенная на кромке: заказанная, но не больше радиуса и толщины. */
+function effectiveChamfer(R: number, t: number, chamfer: number): number {
+  return Math.max(0, Math.min(chamfer, Math.min(R, t) - 0.2));
+}
+
 /** Профиль диска (revolve вокруг Y): x = радиус, y = высота. С верхней фаской. */
 function diskProfile(R: number, t: number, chamfer: number): Vec2[] {
-  const c = Math.max(0, Math.min(chamfer, Math.min(R, t) - 0.2));
+  const c = effectiveChamfer(R, t, chamfer);
   if (c <= 0) {
     return [
       [0, 0],
@@ -202,6 +207,29 @@ export function buildCoasterWith(
 
     const parts: ModelPart[] = [];
 
+    // --- Обводка по периметру верхней грани (кольцо) ---
+    // Сечение считаем до логотипов: по нему проверяем пересечение с логотипом сверху.
+    const rim = params.rim;
+    let rimCS: CrossSection | null = null;
+    if (rim && rim.enabled && rim.width > 0) {
+      const outerR = R - Math.max(0, rim.inset);
+      const innerR = outerR - rim.width;
+      if (innerR <= 0) {
+        warnings.push('Обводка по периметру шире отступа от края — не построена.');
+      } else {
+        const flatR = R - effectiveChamfer(R, t, params.topChamfer);
+        if (outerR > flatR + 1e-6) {
+          warnings.push('Обводка заходит на фаску верхней кромки — увеличьте отступ от края.');
+        }
+        if (rim.width < THIN_LINE) {
+          warnings.push(`Обводка по периметру тоньше ${THIN_LINE} мм — линия может не пропечататься.`);
+        }
+        const outer = trash.keep(CrossSection.circle(outerR, segments));
+        const inner = trash.keep(CrossSection.circle(innerR, segments));
+        rimCS = trash.keep(outer.subtract(inner));
+      }
+    }
+
     // --- Логотипы (свой SVG на каждой грани) ---
     const applyLogo = (logo: LogoSettings) => {
       const bottom = logo.side === 'bottom';
@@ -258,6 +286,8 @@ export function buildCoasterWith(
               warnings.push('Логотип на нижней грани пересекается с ножками или надписью.');
             }
           }
+        } else if (rimCS && !trash.keep(footprint.intersect(rimCS)).isEmpty()) {
+          warnings.push('Логотип на верхней грани пересекается с обводкой по периметру.');
         }
         // z нижней границы выдавливания: карман/резак, заливка заподлицо, рельеф наружу.
         const pocketZ = bottom ? -EPS : t - depth;
@@ -299,6 +329,24 @@ export function buildCoasterWith(
 
     for (const logo of [params.logo, params.bottomLogo]) {
       if (logo && logo.regions.some((r) => r.enabled)) applyLogo(logo);
+    }
+
+    if (rimCS && rim) {
+      const depth = Math.min(rim.depth, t - 0.4);
+      if (rim.depth >= t) {
+        warnings.push('Глубина обводки по периметру больше толщины — уменьшена.');
+      }
+      if (rim.mode === 'emboss') {
+        const solid = trash.keep(rimCS.extrude(depth).translate([0, 0, t]));
+        parts.push(meshToPart(solid, 'rim', rim.color));
+      } else {
+        const pocket = trash.keep(rimCS.extrude(depth + EPS).translate([0, 0, t - depth]));
+        base = trash.keep(base.subtract(pocket));
+        if (rim.mode === 'inlay') {
+          const solid = trash.keep(rimCS.extrude(depth).translate([0, 0, t - depth]));
+          parts.push(meshToPart(solid, 'rim', rim.color));
+        }
+      }
     }
 
     // --- Надписи по окружности (обе на нижней грани) ---

@@ -158,6 +158,36 @@ export function buildControls(root: HTMLElement, ctx: UICtx): ControlsApi {
     root.append(wrap);
   }
 
+  // ===== Обводка по периметру верхней грани =====
+  {
+    const r = p.rim;
+    const { wrap, body } = section('Обводка по периметру (сверху)', !r.enabled);
+    checkboxRow(body, 'Включить', () => r.enabled, (v) => (r.enabled = v), rebuild);
+    selectRow(
+      body,
+      'Способ',
+      [
+        { value: 'engrave', label: 'Гравировка (вогнутая)' },
+        { value: 'inlay', label: 'Заподлицо (мультицвет)' },
+        { value: 'emboss', label: 'Рельеф (выпуклый)' },
+      ],
+      () => r.mode,
+      (v) => (r.mode = v),
+      rebuild
+    );
+    sliderRow(body, 'Ширина линии', () => r.width, (v) => (r.width = v), 0.4, 12, 0.1, 'мм', rebuild);
+    sliderRow(body, 'Отступ от края', () => r.inset, (v) => (r.inset = v), 0, 20, 0.5, 'мм', rebuild);
+    sliderRow(body, 'Глубина/высота', () => r.depth, (v) => (r.depth = v), 0.2, 3, 0.1, 'мм', rebuild);
+    colorRow(body, 'Цвет (заподлицо/рельеф)', () => r.color, (v) => (r.color = v), rebuild);
+    body.append(
+      el('p', {
+        class: 'hint',
+        text: 'Кольцевая линия вдоль верхней кромки. Отступ считается от края костера до внешней стороны линии — берите его не меньше фаски, иначе линия заедет на скос кромки (приложение предупредит). Если обводка пересечётся с логотипом сверху, тоже будет предупреждение.',
+      })
+    );
+    root.append(wrap);
+  }
+
   // ===== Логотипы (свой SVG на каждой грани) =====
   const topSec = section('Логотип сверху (SVG)');
   root.append(topSec.wrap);

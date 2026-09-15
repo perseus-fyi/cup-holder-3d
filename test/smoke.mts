@@ -200,6 +200,73 @@ async function run() {
     pp.bottomLogo.grow = 0;
   }
 
+  // Обводка по периметру верхней грани
+  {
+    const pp = defaultParams();
+    pp.feet.enabled = false;
+    pp.bottomText.enabled = false;
+    const plain = buildCoasterWith(wasm, pp, {}).volume;
+
+    pp.rim.enabled = true;
+    pp.rim.mode = 'engrave';
+    const engraved = buildCoasterWith(wasm, pp, {});
+    assert(engraved.volume < plain, 'гравированная обводка выбирает материал');
+    assert(!engraved.parts.some((p) => p.name === 'rim'), 'у гравировки нет отдельной части');
+
+    for (const mode of ['inlay', 'emboss'] as const) {
+      pp.rim.mode = mode;
+      const res = buildCoasterWith(wasm, pp, {});
+      const ring = res.parts.find((p) => p.name === 'rim');
+      assert(ring && ring.indices.length > 0, `есть непустое кольцо обводки (${mode})`);
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (let i = 2; i < ring!.positions.length; i += 3) {
+        minZ = Math.min(minZ, ring!.positions[i]);
+        maxZ = Math.max(maxZ, ring!.positions[i]);
+      }
+      const top = pp.thickness;
+      if (mode === 'inlay') {
+        assert(Math.abs(maxZ - top) < 1e-3, 'заподлицо: верх кольца вровень с гранью');
+        assert(minZ > top - pp.rim.depth - 1e-3, 'заподлицо: кольцо не глубже своей глубины');
+      } else {
+        assert(minZ >= top - 1e-3 && maxZ > top, 'рельеф: кольцо выступает над гранью');
+      }
+      console.log(`✓ обводка mode=${mode}: parts=${res.parts.length} z=[${minZ.toFixed(2)}, ${maxZ.toFixed(2)}]`);
+    }
+
+    // Заезд на фаску и слишком тонкая линия — предупреждения
+    pp.rim.mode = 'engrave';
+    pp.rim.inset = 0;
+    const onChamfer = buildCoasterWith(wasm, pp, {});
+    assert(onChamfer.warnings.some((w) => w.includes('фаску')), 'предупреждение о заезде на фаску');
+    pp.rim.inset = 3;
+    pp.rim.width = 0.5;
+    const thinRim = buildCoasterWith(wasm, pp, {});
+    assert(thinRim.warnings.some((w) => w.includes('Обводка по периметру тоньше')), 'предупреждение о тонкой обводке');
+    pp.rim.width = 2;
+
+    // Пересечение обводки с логотипом сверху
+    pp.logo = {
+      regions: [{ id: 'r1', shapes: [{ outer: [[0, 0], [40, 0], [40, 40], [0, 40]], holes: [] }], color: '#2244ff', enabled: true, label: 'Цвет 1' }],
+      srcWidth: 40,
+      srcHeight: 40,
+      fitDiameter: pp.diameter - 2,
+      rotation: 0,
+      offsetX: 0,
+      offsetY: 0,
+      mirror: false,
+      mode: 'engrave',
+      side: 'top',
+      depth: 0.8,
+    };
+    const clashRim = buildCoasterWith(wasm, pp, {});
+    assert(
+      clashRim.warnings.some((w) => w.includes('пересекается с обводкой')),
+      'предупреждение о пересечении логотипа с обводкой'
+    );
+    console.log('✓ rim warnings:', clashRim.warnings.find((w) => w.includes('пересекается с обводкой')));
+  }
+
   // Проверка предупреждений: слишком глубокие ножки
   {
     const pp = defaultParams();
