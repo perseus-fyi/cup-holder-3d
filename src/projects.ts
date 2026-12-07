@@ -1,91 +1,120 @@
 import { defaultParams, type CoasterParams } from './types';
+import { activeKey, openProjectStorage, projectPrefix } from './project-storage';
 
 interface Project {
   params: CoasterParams;
   fonts: { key: string; label: string; data: string }[];
 }
 
-const prefix = 'cup-holder-3d:project:v1:';
-const activeKey = 'cup-holder-3d:active:v1';
+function storageError(error: unknown) {
+  switch ((error as DOMException | null)?.name) {
+    case 'ConstraintError': return 'Такое название уже занято. Выберите другое название.';
+    case 'QuotaExceededError': return 'В хранилище браузера закончилось место. Освободите место и повторите сохранение.';
+    case 'SecurityError':
+    case 'NotAllowedError': return 'Браузер заблокировал сохранение. Разрешите этому сайту хранить данные.';
+    default: return 'Не удалось сохранить проект. Попробуйте ещё раз.';
+  }
+}
 
-export function initProjects() {
+export async function initProjects() {
   const selector = document.querySelector<HTMLSelectElement>('#project-list')!;
   const nameInput = document.querySelector<HTMLInputElement>('#project-name')!;
+  const form = document.querySelector<HTMLFormElement>('#save-project')!;
+  const submit = form.querySelector('button')!;
   const message = document.querySelector<HTMLElement>('#project-status')!;
   let name = 'Мой костер';
   let project: Project = { params: defaultParams(), fonts: [] };
-  let dirty = false;
-  let timer = 0;
+  let storage: Awaited<ReturnType<typeof openProjectStorage>> | undefined;
+  let names: string[] = [];
+  let revision = 0;
+  let savedRevision = 0;
 
   function list() {
-    const names = Object.keys(localStorage)
-      .filter(key => key.startsWith(prefix))
-      .map(key => key.slice(prefix.length));
     if (!names.includes(name)) names.push(name);
     selector.replaceChildren(...names.sort((a, b) => a.localeCompare(b, 'ru')).map(n => new Option(n, n)));
     selector.value = name;
+    nameInput.value = name;
   }
 
   try {
-    name = localStorage.getItem(activeKey) || name;
-    const raw = localStorage.getItem(prefix + name);
-    if (raw !== null) {
-      const saved: Project = JSON.parse(raw);
+    storage = await openProjectStorage();
+    names = (await storage.keys()).filter((k): k is string => typeof k === 'string' && k.startsWith(projectPrefix))
+      .map(k => k.slice(projectPrefix.length));
+    name = await storage.read<string>(activeKey) || name;
+    const raw = await storage.read<Project | string>(projectPrefix + name);
+    if (raw !== undefined) {
+      const saved: Project = typeof raw === 'string' ? JSON.parse(raw) : raw;
       if (!saved.params?.feet || !saved.params.rim || !saved.params.bottomText || !saved.params.bottomText2 ||
           !Array.isArray(saved.fonts)) throw new Error('Invalid project');
       saved.params.hangingHole ??= defaultParams().hangingHole;
       project = saved;
     }
-    list();
-  } catch {
-    // Оставляем старую запись для восстановления.
+  } catch (error) {
+    console.error(error);
     name = 'Костер ' + new Date().toISOString();
-    selector.replaceChildren(new Option(name, name));
-    message.textContent = 'Не удалось прочитать проекты. Открыт новый костер.';
+    message.textContent = storage ? 'Не удалось прочитать проект. Открыт новый костер.' : storageError(error);
   }
+  list();
 
-  nameInput.value = name;
-
-  function flush() {
-    clearTimeout(timer);
-    if (!dirty) return true;
+  async function save(next = name, force = false): Promise<boolean> {
+    const version = revision;
+    const copy = next !== name;
+    if (!force && version === savedRevision) return true;
     try {
-      localStorage.setItem(prefix + name, JSON.stringify(project));
-      localStorage.setItem(activeKey, name);
-      dirty = false;
-      message.textContent = `Проект «${name}» сохранён в этом браузере`;
+      storage ??= await openProjectStorage();
+      await storage.write(next, project, {
+        create: copy,
+        previous: copy && version !== savedRevision ? name : undefined,
+        select: force,
+      });
+      savedRevision = version;
+      if (copy) {
+        name = next;
+        list();
+        if (revision !== version) return save(name, true);
+      }
+      if (revision === version) message.textContent = `Проект «${name}» сохранён в этом браузере`;
       return true;
-    } catch {
-      message.textContent = 'Изменения не сохранены. Проверьте доступ и свободное место в хранилище браузера.';
+    } catch (error) {
+      console.error(error);
+      message.textContent = storageError(error);
       return false;
     }
   }
 
   function changed() {
-    dirty = true;
-    clearTimeout(timer);
-    timer = window.setTimeout(flush, 300);
+    revision++;
     message.textContent = 'Сохранение…';
+    void save();
   }
 
-  window.addEventListener('pagehide', flush);
+  window.addEventListener('pagehide', () => save());
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flush();
+    if (document.visibilityState === 'hidden') void save();
   });
 
-  selector.onchange = () => {
+  async function action(run: () => Promise<void>) {
+    selector.disabled = submit.disabled = true;
+    try {
+      await run();
+    } finally {
+      selector.disabled = submit.disabled = false;
+    }
+  }
+
+  selector.onchange = () => action(async () => {
     const next = selector.value;
     selector.value = name;
-    if (!flush()) return;
+    if (!await save() || !storage) return;
     try {
-      localStorage.setItem(activeKey, next);
+      await storage.write(next);
       window.location.reload();
-    } catch {
-      message.textContent = 'Не удалось открыть проект в хранилище браузера.';
+    } catch (error) {
+      message.textContent = storageError(error);
     }
-  };
+  });
 
-  document.querySelector<HTMLFormElement>('#save-project')!.onsubmit = event => {
+  form.onsubmit = event => {
     event.preventDefault();
     const next = nameInput.value.trim();
     if (!next) {
@@ -93,26 +122,7 @@ export function initProjects() {
       nameInput.focus();
       return;
     }
-    if (next === name) {
-      dirty = true;
-      if (flush()) nameInput.value = name;
-      return;
-    }
-    try {
-      if (localStorage.getItem(prefix + next) !== null) {
-        message.textContent = 'Такое название уже занято. Откройте проект из списка или выберите другое название.';
-        return;
-      }
-      if (!flush()) return;
-      localStorage.setItem(prefix + next, JSON.stringify(project));
-      localStorage.setItem(activeKey, next);
-      name = next;
-      nameInput.value = next;
-      list();
-      message.textContent = `Проект «${name}» сохранён в этом браузере`;
-    } catch {
-      message.textContent = 'Не удалось сохранить проект в хранилище браузера.';
-    }
+    void action(async () => { if (await save(next, true)) nameInput.value = name; });
   };
 
   return { project, changed };

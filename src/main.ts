@@ -17,8 +17,9 @@ import {
 } from './text';
 import { export3mf, exportStlZip, exportSingleStl } from './exporters';
 
-const { project, changed } = initProjects();
-const { params } = project;
+let project: Awaited<ReturnType<typeof initProjects>>['project'];
+let changed: () => void;
+let params: CoasterParams;
 
 let wasm: ManifoldToplevel;
 let viewer: Viewer;
@@ -175,7 +176,10 @@ async function main() {
   const canvas = document.getElementById('three-canvas') as HTMLCanvasElement;
   viewer = new Viewer(canvas);
 
-  [wasm] = await Promise.all([getManifold(), loadDefaultFonts()]);
+  const [engine, projects] = await Promise.all([getManifold(), initProjects(), loadDefaultFonts()]);
+  wasm = engine;
+  ({ project, changed } = projects);
+  params = project.params;
 
   for (const font of project.fonts) {
     registerFont(font.key, font.label, Uint8Array.from(strToU8(atob(font.data), true)).buffer);
