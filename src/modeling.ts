@@ -206,6 +206,18 @@ export function buildCoasterWith(
     }
 
     const parts: ModelPart[] = [];
+    const hole = params.hangingHole;
+    let holeCutter: Manifold | undefined;
+    if (hole?.enabled) {
+      const radius = hole.diameter / 2;
+      const cylinder = trash.keep(Manifold.cylinder(3 * t, radius, radius, Math.max(32, Math.ceil(segments / 4))));
+      holeCutter = trash.keep(cylinder.translate([0, R - radius - hole.edgeGap, -t]));
+      base = trash.keep(base.subtract(holeCutter));
+    }
+    function addPart(solid: Manifold, name: string, color: string) {
+      const cut = holeCutter ? trash.keep(solid.subtract(holeCutter)) : solid;
+      if (!cut.isEmpty()) parts.push(meshToPart(cut, name, color));
+    }
 
     // --- Обводка по периметру верхней грани (кольцо) ---
     // Сечение считаем до логотипов: по нему проверяем пересечение с логотипом сверху.
@@ -332,12 +344,12 @@ export function buildCoasterWith(
           base = trash.keep(base.subtract(pocket));
           for (const r of effective) {
             const solid = trash.keep(r.cs.extrude(depth).translate([0, 0, flushZ]));
-            parts.push(meshToPart(solid, r.name, r.color));
+            addPart(solid, r.name, r.color);
           }
         } else if (logo.mode === 'emboss') {
           for (const r of effective) {
             const solid = trash.keep(r.cs.extrude(depth).translate([0, 0, embossZ]));
-            parts.push(meshToPart(solid, r.name, r.color));
+            addPart(solid, r.name, r.color);
           }
         } else {
           // engrave — гравировка всего пятна логотипа, один цвет базы
@@ -358,13 +370,13 @@ export function buildCoasterWith(
       }
       if (rim.mode === 'emboss') {
         const solid = trash.keep(rimCS.extrude(depth).translate([0, 0, t]));
-        parts.push(meshToPart(solid, 'rim', rim.color));
+        addPart(solid, 'rim', rim.color);
       } else {
         const pocket = trash.keep(rimCS.extrude(depth + EPS).translate([0, 0, t - depth]));
         base = trash.keep(base.subtract(pocket));
         if (rim.mode === 'inlay') {
           const solid = trash.keep(rimCS.extrude(depth).translate([0, 0, t - depth]));
-          parts.push(meshToPart(solid, 'rim', rim.color));
+          addPart(solid, 'rim', rim.color);
         }
       }
     }
@@ -385,7 +397,7 @@ export function buildCoasterWith(
       } else {
         // emboss — рельеф снизу (выступает вниз)
         const solid = trash.keep(cs.extrude(depth).translate([0, 0, -depth]));
-        parts.push(meshToPart(solid, name, settings.color));
+        addPart(solid, name, settings.color);
       }
     };
     applyBottomText(input.bottomTextContours, params.bottomText, 'bottom_text');

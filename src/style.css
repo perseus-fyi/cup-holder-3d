@@ -243,3 +243,9 @@ hr.sep { border: none; border-top: 1px solid var(--line); margin: 12px 0; }
   button { padding: 10px 12px; }
   #overlay-top { top: 8px; left: 8px; right: 8px; flex-wrap: wrap; }
 }
+
+#projects { padding: 10px 16px 4px; }
+#projects .btn-row { margin: 4px 0; flex-wrap: nowrap; }
+#project-list { margin: 4px 0 8px; }
+#project-name { flex: 1; min-width: 0; }
+#save-project button { flex: none; }

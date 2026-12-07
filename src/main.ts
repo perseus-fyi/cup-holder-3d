@@ -1,7 +1,8 @@
 import './style.css';
 import type { ManifoldToplevel } from 'manifold-3d';
 import { getManifold } from './manifold-setup';
-import { defaultParams } from './types';
+import { initProjects } from './projects';
+import { strFromU8, strToU8 } from 'fflate';
 import type { BuildResult, Contour, CoasterParams, LogoSettings, LogoSide } from './types';
 import { buildCoasterWith } from './modeling';
 import { Viewer } from './viewer';
@@ -16,7 +17,8 @@ import {
 } from './text';
 import { export3mf, exportStlZip, exportSingleStl } from './exporters';
 
-const params: CoasterParams = defaultParams();
+const { project, changed } = initProjects();
+const { params } = project;
 
 let wasm: ManifoldToplevel;
 let viewer: Viewer;
@@ -77,6 +79,7 @@ function updateDims(result: BuildResult) {
 // Дебаунс ребилда (слайдеры дёргают часто)
 let pending = 0;
 function requestRebuild() {
+  changed();
   if (pending) cancelAnimationFrame(pending);
   pending = requestAnimationFrame(() => {
     pending = 0;
@@ -87,6 +90,7 @@ function requestRebuild() {
 function setLogo(side: LogoSide, logo: LogoSettings) {
   if (side === 'bottom') params.bottomLogo = logo;
   else params.logo = logo;
+  changed();
   controls.refreshLogo();
   rebuildNow();
   const where = side === 'bottom' ? 'снизу' : 'сверху';
@@ -121,6 +125,9 @@ async function onLoadFont(file: File): Promise<string | undefined> {
     const buf = await file.arrayBuffer();
     const key = file.name.replace(/\.[^.]+$/, '');
     registerFont(key, file.name, buf);
+    const data = btoa(strFromU8(new Uint8Array(buf), true));
+    project.fonts = project.fonts.filter(font => font.key !== key);
+    project.fonts.push({ key, label: file.name, data });
     controls.refreshFonts();
     return key;
   } catch (e) {
@@ -133,6 +140,7 @@ async function onLoadFont(file: File): Promise<string | undefined> {
 function onClearLogo(side: LogoSide) {
   if (side === 'bottom') params.bottomLogo = null;
   else params.logo = null;
+  changed();
   controls.refreshLogo();
   rebuildNow();
 }
@@ -157,6 +165,7 @@ function onSetFillOutlines(side: LogoSide, fill: boolean) {
 function onCopyLogoDown() {
   if (!params.logo) return;
   params.bottomLogo = { ...structuredClone(params.logo), side: 'bottom' };
+  changed();
   controls.refreshLogo();
   rebuildNow();
 }
@@ -167,6 +176,10 @@ async function main() {
   viewer = new Viewer(canvas);
 
   [wasm] = await Promise.all([getManifold(), loadDefaultFonts()]);
+
+  for (const font of project.fonts) {
+    registerFont(font.key, font.label, Uint8Array.from(strToU8(atob(font.data), true)).buffer);
+  }
 
   const ctx: UICtx = {
     params,

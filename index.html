@@ -13,6 +13,18 @@
           <h1>Костер 3D</h1>
           <p class="muted">Параметрический генератор для 3D-печати</p>
         </header>
+        <div id="projects">
+          <label for="project-list">Открыть проект</label>
+          <select id="project-list"></select>
+          <form id="save-project">
+            <label for="project-name">Название проекта</label>
+            <div class="btn-row">
+              <input type="text" id="project-name" required />
+              <button type="submit">Сохранить</button>
+            </div>
+          </form>
+          <p class="muted" role="status" id="project-status">Изменения сохраняются в этом браузере</p>
+        </div>
         <div id="controls"></div>
       </aside>
       <main id="viewport">

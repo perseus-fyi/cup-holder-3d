@@ -158,6 +158,15 @@ export function buildControls(root: HTMLElement, ctx: UICtx): ControlsApi {
     root.append(wrap);
   }
 
+  {
+    const hole = p.hangingHole;
+    const { wrap, body } = section('Отверстие для подвеса', !hole.enabled);
+    checkboxRow(body, 'Сквозное отверстие сверху у края', () => hole.enabled, v => (hole.enabled = v), rebuild);
+    sliderRow(body, 'Диаметр отверстия', () => hole.diameter, v => (hole.diameter = v), 2, 10, 0.5, 'мм', rebuild);
+    sliderRow(body, 'От края отверстия до кромки', () => hole.edgeGap, v => (hole.edgeGap = v), 2, 12, 0.5, 'мм', rebuild);
+    root.append(wrap);
+  }
+
   // ===== Обводка по периметру верхней грани =====
   {
     const r = p.rim;

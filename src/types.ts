@@ -163,6 +163,7 @@ export interface CoasterParams {
 
   /** Обводка по периметру верхней грани. */
   rim: RimSettings;
+  hangingHole: { enabled: boolean; diameter: number; edgeGap: number };
   /** Логотип на верхней грани. */
   logo: LogoSettings | null;
   /** Отдельный логотип на нижней грани (свой SVG и свои настройки). */
@@ -201,6 +202,7 @@ export function defaultParams(): CoasterParams {
     topChamfer: 0.8,
     segments: 192,
     baseColor: '#3a4252',
+    hangingHole: { enabled: false, diameter: 4, edgeGap: 3 },
     rim: {
       enabled: false,
       width: 2,

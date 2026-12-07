@@ -39,6 +39,26 @@ async function run() {
   assert(textContours.length > 0, 'есть контуры текста');
   console.log('✓ text contours:', textContours.length);
 
+  {
+    const ornament = defaultParams();
+    ornament.feet.enabled = false;
+    const disk = buildCoasterWith(wasm, ornament);
+    ornament.hangingHole.enabled = true;
+    const drilled = buildCoasterWith(wasm, ornament);
+    const radius = ornament.hangingHole.diameter / 2;
+    const expected = Math.PI * radius ** 2 * ornament.thickness;
+    assert(Math.abs(disk.volume - drilled.volume - expected) < expected * 0.01, 'сквозное отверстие под подвес');
+    ornament.logo = {
+      regions: [{ id: 'dot', shapes: [{ outer: [[0, 0], [1, 0], [1, 1], [0, 1]], holes: [] }],
+        color: '#ffffff', enabled: true, label: 'Точка' }],
+      srcWidth: 1, srcHeight: 1, fitDiameter: 1, rotation: 0, offsetX: 0,
+      offsetY: ornament.diameter / 2 - ornament.hangingHole.edgeGap - radius,
+      mirror: false, mode: 'emboss', depth: 1,
+    };
+    ornament.bottomLogo = { ...ornament.logo, side: 'bottom' };
+    assert(buildCoasterWith(wasm, ornament).parts.length === 1, 'обе стороны отверстия свободны от рельефа');
+  }
+
   const params = defaultParams();
   params.logo = {
     regions: [
